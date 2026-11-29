@@ -99,6 +99,30 @@ def copy_effect_output(dlpack_output, destination: torch.Tensor, image_encoding:
     destination.copy_(output)
 
 
+_vsr_cache = {}
+
+
+def get_vsr_effect(quality: str, strength: float, device_index: int, image_encoding: ImageEncodingType, output_width: int, output_height: int):
+    # Every load() leaves a memfd copy of libnvidia-ngx-vsr (~59 MB) mapped, even after close(), so keep one loaded effect and reuse it.
+    key = (quality, strength, device_index, image_encoding, output_width, output_height)
+    if _vsr_cache.get("key") != key:
+        _vsr_cache.pop("key", None)
+        if "effect" in _vsr_cache:
+            _vsr_cache.pop("effect").close()
+        effect = nvvfx.VideoSuperRes(
+            quality=nvvfx.QualityLevel[quality],
+            strength=strength,
+            device=device_index,
+            image_encoding=nvvfx.ImageEncoding.RGB10A2 if image_encoding == ImageEncodingType.RGB10A2 else nvvfx.ImageEncoding.RGB8,
+        )
+        effect.output_width = output_width
+        effect.output_height = output_height
+        effect.load()
+        _vsr_cache["effect"] = effect
+        _vsr_cache["key"] = key
+    return _vsr_cache["effect"]
+
+
 class RTXVideoSuperResolution(io.ComfyNode):
     class UpscaleTypedDict(TypedDict):
         resize_type: UpscaleType
@@ -184,16 +208,8 @@ class RTXVideoSuperResolution(io.ComfyNode):
         batch_size = max(1, MAX_BATCH_PIXELS // (output_width * output_height))
         selected_encoding = ImageEncodingType(image_encoding)
 
-        with torch.cuda.device(device), nvvfx.VideoSuperRes(
-            quality=nvvfx.QualityLevel[quality],
-            strength=strength,
-            device=device_index,
-            image_encoding=nvvfx.ImageEncoding.RGB10A2 if selected_encoding == ImageEncodingType.RGB10A2 else nvvfx.ImageEncoding.RGB8,
-        ) as effect:
-            effect.output_width = output_width
-            effect.output_height = output_height
-            effect.load()
-
+        with torch.cuda.device(device):
+            effect = get_vsr_effect(quality, strength, device_index, selected_encoding, output_width, output_height)
             for i in range(0, images.shape[0], batch_size):
                 batch = images[i:i + batch_size]
                 batch_cuda = batch.to(device=device, dtype=torch.float32)
