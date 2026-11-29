@@ -106,6 +106,7 @@ def get_vsr_effect(quality: str, strength: float, device_index: int, image_encod
     # Every load() leaves a memfd copy of libnvidia-ngx-vsr (~59 MB) mapped, even after close(), so keep one loaded effect and reuse it.
     key = (quality, strength, device_index, image_encoding, output_width, output_height)
     if _vsr_cache.get("key") != key:
+        _vsr_cache.pop("key", None)
         if "effect" in _vsr_cache:
             _vsr_cache.pop("effect").close()
         effect = nvvfx.VideoSuperRes(
